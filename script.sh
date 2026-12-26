@@ -68,19 +68,22 @@ install_packages() {
       apt-get install -y git nginx php-fpm php-curl php-mbstring php-apcu
       ;;
     pacman)
-      pacman -Sy --needed --noconfirm git nginx php php-fpm
+      pacman -Sy --needed --noconfirm git nginx php php-fpm php-sodium php-apcu
       ;;
     dnf)
-      dnf install -y git nginx php-fpm php-curl php-mbstring php-pecl-apcu || \
+      dnf install -y git nginx php-fpm php-curl php-mbstring php-sodium php-pecl-apcu || \
+        dnf install -y git nginx php-fpm php-curl php-mbstring php-pecl-apcu || \
         dnf install -y git nginx php-fpm php-curl php-mbstring
       ;;
     zypper)
       zypper --non-interactive refresh
-      zypper --non-interactive install git nginx php-fpm php-curl php-mbstring || true
+      zypper --non-interactive install git nginx php-fpm php-curl php-mbstring php-sodium php-apcu || \
+        zypper --non-interactive install git nginx php-fpm php-curl php-mbstring || true
       ;;
     apk)
       apk update
-      apk add --no-cache git nginx php83-fpm php83-curl php83-mbstring php83-pecl-apcu || \
+      apk add --no-cache git nginx php83-fpm php83-curl php83-mbstring php83-sodium php83-pecl-apcu || \
+        apk add --no-cache git nginx php-fpm php-curl php-mbstring php-sodium php-pecl-apcu || \
         apk add --no-cache git nginx php-fpm php-curl php-mbstring
       ;;
   esac
@@ -93,17 +96,17 @@ upgrade_packages() {
       apt-get install -y --only-upgrade git nginx php-fpm php-curl php-mbstring php-apcu || true
       ;;
     pacman)
-      pacman -Syu --noconfirm git nginx php php-fpm || true
+      pacman -Syu --noconfirm git nginx php php-fpm php-sodium php-apcu || true
       ;;
     dnf)
-      dnf upgrade -y git nginx php-fpm php-curl php-mbstring || true
+      dnf upgrade -y git nginx php-fpm php-curl php-mbstring php-sodium php-pecl-apcu || true
       ;;
     zypper)
-      zypper --non-interactive update git nginx php-fpm || true
+      zypper --non-interactive update git nginx php-fpm php-sodium php-apcu || true
       ;;
     apk)
       apk update
-      apk upgrade nginx php*-fpm || true
+      apk upgrade nginx php*-fpm php*-sodium php*-pecl-apcu || true
       ;;
   esac
 }
@@ -130,12 +133,55 @@ purge_packages() {
 }
 
 enable_php_extensions() {
-  if [[ "$PKG_MGR" == "pacman" && -f /etc/php/php.ini ]]; then
-    local ext
-    for ext in curl mbstring iconv; do
-      sed -i -E "s/^;[[:space:]]*extension=${ext}([[:space:]]|$)/extension=${ext}\1/" /etc/php/php.ini
+  local ini_files=()
+  local ini ext
+
+  if [[ "$PKG_MGR" == "pacman" ]]; then
+    [[ -f /etc/php/php.ini ]] && ini_files+=("/etc/php/php.ini")
+    while IFS= read -r -d '' ini; do
+      ini_files+=("$ini")
+    done < <(find /etc/php/conf.d -maxdepth 1 -name '*.ini' -print0 2>/dev/null || true)
+
+    for ini in "${ini_files[@]}"; do
+      for ext in curl mbstring iconv sodium apcu; do
+        sed -i -E "s/^;[[:space:]]*extension=${ext}([[:space:]]|$)/extension=${ext}\1/" "$ini"
+      done
+    done
+
+    if [[ -f /etc/php/php.ini ]]; then
+      for ext in sodium apcu; do
+        if ! grep -qE "^[[:space:]]*extension=${ext}([[:space:]]|$)" /etc/php/php.ini "${ini_files[@]}" 2>/dev/null; then
+          echo "extension=${ext}" >> /etc/php/php.ini
+        fi
+      done
+    fi
+  fi
+}
+
+verify_php_extensions() {
+  local missing=0
+  local loaded_cli
+  loaded_cli="$(php -m 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+
+  for ext in curl mbstring sodium apcu; do
+    if ! grep -qx "$ext" <<< "$loaded_cli"; then
+      echo "Warning: PHP CLI missing extension '${ext}'." >&2
+      missing=1
+    fi
+  done
+
+  if command -v php-fpm >/dev/null 2>&1; then
+    local loaded_fpm
+    loaded_fpm="$(php-fpm -m 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+    for ext in sodium apcu; do
+      if ! grep -qx "$ext" <<< "$loaded_fpm"; then
+        echo "Warning: PHP-FPM missing extension '${ext}'." >&2
+        missing=1
+      fi
     done
   fi
+
+  return "$missing"
 }
 
 detect_php_fpm() {
@@ -307,6 +353,7 @@ install_4get() {
   svc_cmd enable "$PHP_SVC"
   svc_cmd enable nginx
   svc_cmd restart "$PHP_SVC"
+  verify_php_extensions || true
 
   detect_php_fpm
   disable_default_nginx_site
@@ -331,6 +378,7 @@ upgrade_4get() {
   tune_php_fpm
   detect_php_fpm
   svc_cmd restart "$PHP_SVC"
+  verify_php_extensions || true
 
   detect_php_fpm
   if [[ -f "$NGINX_CONF_PATH" ]]; then
@@ -354,6 +402,7 @@ status_4get() {
   else
     echo "PHP status:    not found"
   fi
+  echo "PHP exts:      $(php -m 2>/dev/null | tr '\n' ' ' | grep -oE '(curl|mbstring|sodium|apcu)' | paste -sd ',' - || echo "none")"
   echo "Listeners:"
   ss -tlnp 2>/dev/null | grep -E "127\.0\.0\.1:${PORT}\b|\[::1\]:${PORT}\b" || echo "  none on ${BIND_IP}:${PORT}"
 }
