@@ -18,8 +18,7 @@ The script automatically detects your package manager and init system (`systemd`
 2. Make it executable:
    ```bash
    chmod +x script.sh
-   ```
 3. Run:
-  ```bash
-  sudo ./script.sh
-  ```
+   ```bash
+   sudo ./script.sh
+  
